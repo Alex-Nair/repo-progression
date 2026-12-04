@@ -3,7 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
 import { Suspense } from "react";
 import { buttonVariants } from "@/components/ui/button";
-import { authenticate } from "@/lib/auth";
+import { getSession } from "@/lib/auth";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -33,10 +33,10 @@ export const metadata: Metadata = {
 };
 
 async function AccountNavigation() {
-  const { authenticated } = await authenticate();
+  const account = await getSession();
   const buttonClass = buttonVariants({ className: "h-10 px-4" });
 
-  if (authenticated) {
+  if (account) {
     return <Link href="/account" className={buttonClass}>Account</Link>;
   }
 

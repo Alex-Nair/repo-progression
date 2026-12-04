@@ -2,6 +2,9 @@ import "server-only";
 
 import { cookies } from "next/headers";
 import { signSessionToken, verifySessionToken, type Session } from "./session-token";
+import { getDatabase } from "@/db";
+import { users } from "@/db/schema";
+import { eq } from "drizzle-orm";
 
 const secure = process.env.NODE_ENV === "production";
 const cookieName = secure ? "__Host-repo-progression-session" : "repo-progression-session";
@@ -28,4 +31,22 @@ export async function createSession(userId: string): Promise<void> {
 
 export async function clearSession(): Promise<void> {
   (await cookies()).set(cookieName, "", { ...cookieOptions, maxAge: 0 });
+}
+
+export async function getSession() {
+  const auth = await authenticate();
+  if (!auth.authenticated) return null;
+
+  const userId = Number(auth.session.userId);
+  if (!Number.isSafeInteger(userId) || userId < 1) return null;
+
+  const account = getDatabase().select({ username: users.username, email: users.email }).from(users).where(eq(users.id, userId)).get();
+
+  if (!account) return null;
+
+  return {
+    id: userId,
+    username: account.username,
+    email: account.email
+  }
 }
