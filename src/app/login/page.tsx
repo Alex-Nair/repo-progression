@@ -1,14 +1,43 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { unstable_rethrow } from "next/navigation";
+import { useState, type SubmitEvent } from "react";
 import { AuthField } from "@/components/auth-field";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { validateLogin } from "./server";
 
 export default function Login() {
-  const [identifierError] = useState("");
-  const [passwordError] = useState("");
+  const [identifierError, setIdentifierError] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
+
+  async function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isSubmitting) return;
+
+    const formData = new FormData(event.currentTarget);
+    setIdentifierError("");
+    setPasswordError("");
+    setSubmissionError("");
+    setIsSubmitting(true);
+
+    try {
+      const error = await validateLogin(formData);
+      const setFieldError = {
+        identifier: setIdentifierError,
+        password: setPasswordError,
+      };
+      if (error) setFieldError[error.field](error.message);
+    } catch (error) {
+      unstable_rethrow(error);
+      setSubmissionError("Unable to complete your request. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
 
   return (
     <main className="landing-background grid flex-1 place-items-center px-5 py-12">
@@ -21,7 +50,9 @@ export default function Login() {
         <CardContent>
           <form
             className="grid gap-4"
-            onSubmit={(event) => event.preventDefault()}
+            method="post"
+            noValidate
+            onSubmit={handleSubmit}
           >
             <AuthField
               id="identifier"
@@ -36,9 +67,14 @@ export default function Login() {
               autoComplete="current-password"
               error={passwordError}
             />
-            <Button type="button" className="mt-2 h-10">
+            <Button type="submit" disabled={isSubmitting} className="mt-2 h-10">
               Log In
             </Button>
+            {submissionError && (
+              <p role="alert" className="text-sm text-rose-300">
+                {submissionError}
+              </p>
+            )}
           </form>
 
           <div className="mt-5 grid gap-3 border-t border-border pt-5">

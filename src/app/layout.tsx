@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
+import { Suspense } from "react";
 import { buttonVariants } from "@/components/ui/button";
+import { authenticate } from "@/lib/auth";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -30,6 +32,22 @@ export const metadata: Metadata = {
   description: "The one-stop place for team repo management",
 };
 
+async function AccountNavigation() {
+  const { authenticated } = await authenticate();
+  const buttonClass = buttonVariants({ className: "h-10 px-4" });
+
+  if (authenticated) {
+    return <Link href="/account" className={buttonClass}>Account</Link>;
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <Link href="/login" className={buttonClass}>Log In</Link>
+      <Link href="/signup" className={buttonClass}>Sign Up</Link>
+    </div>
+  );
+}
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
@@ -53,22 +71,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 </Link>
               ))}
             </div>
-            
-            <div className="flex items-center gap-2">
-              <Link
-                href="/login"
-                className={buttonVariants({ className: "h-10 px-4" })}
-              >
-                Log In
-              </Link>
 
-              <Link
-                href="/signup"
-                className={buttonVariants({ className: "h-10 px-4" })}
-              >
-                Sign Up
-              </Link>
-            </div>
+            <Suspense fallback={null}>
+              <AccountNavigation />
+            </Suspense>
           </nav>
         </header>
         {children}
