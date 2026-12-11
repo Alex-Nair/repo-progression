@@ -4,6 +4,7 @@ import { compare, hash } from "bcrypt";
 import { and, eq, ne, or } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { getDatabase } from "@/db";
+import { deleteUserProgressionData } from "@/db/delete-progressions";
 import { users } from "@/db/schema";
 import { clearSession, createSession, getSession } from "./auth";
 
@@ -103,10 +104,10 @@ export async function updateAccountPassword(userId: number, current: string, nex
 export async function deleteAccount(): Promise<never> {
   const account = await getSession();
   if (account) {
-    // Add dependent-row cleanup to this transaction as the schema grows.
     getDatabase().transaction((tx) => {
+      deleteUserProgressionData(tx, account.id);
       tx.delete(users).where(eq(users.id, account.id)).run();
-    });
+    }, { behavior: "immediate" });
   }
   return signout();
 }

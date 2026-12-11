@@ -179,7 +179,7 @@ function DeleteProgressionDialog({ id, name }: { id: number; name: string }) {
   );
 }
 
-export default function ProgressionCard({ progression }: { progression: Progression }) {
+export default function ProgressionCard({ progression, ownerName }: { progression: Progression; ownerName?: string }) {
   const { id, name, description, githubRepoLink } = progression;
   const dialog = useProgressionDialog((form) => editProgression(id, form));
   return (
@@ -193,6 +193,7 @@ export default function ProgressionCard({ progression }: { progression: Progress
             <span className="block truncate">{name}</span>
           </Link>
         </h2>
+        {ownerName !== undefined && <p className="mt-1 wrap-anywhere text-muted-foreground">Owned by {ownerName}</p>}
         {description && <p className="mt-1 line-clamp-2 wrap-anywhere text-muted-foreground">{description}</p>}
         <a
           href={githubRepoLink}
@@ -202,7 +203,7 @@ export default function ProgressionCard({ progression }: { progression: Progress
         </a>
       </div>
 
-      <Dialog open={dialog.open} onOpenChange={dialog.onOpenChange}>
+      {ownerName === undefined && <Dialog open={dialog.open} onOpenChange={dialog.onOpenChange}>
         <DialogTrigger
           render={<Button type="button" variant="outline" className="relative z-10 h-9 px-4" aria-label={`Edit ${name}`} />}
         >
@@ -226,7 +227,7 @@ export default function ProgressionCard({ progression }: { progression: Progress
             <Button type="submit" form={`edit-progression-${id}`} disabled={dialog.pending}>Save changes</Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </Card>
   );
 }

@@ -1,10 +1,11 @@
 "use server";
 
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getDatabase } from "@/db";
-import { progressions, pullRequests, taskCategories, tasks, userAccess, users } from "@/db/schema";
+import { deleteProgressions } from "@/db/delete-progressions";
+import { progressions, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
 
 export type ProgressionErrors = Partial<Record<
@@ -161,19 +162,7 @@ export async function deleteProgression(id: number): Promise<ProgressionErrors |
 
   const deleted = getDatabase().transaction((tx) => {
     const owned = ownedProgression(id, account.id);
-    if (!tx.select({ id: progressions.id }).from(progressions).where(owned).get()) return false;
-
-    const categories = tx.select({ id: taskCategories.id }).from(taskCategories)
-      .where(eq(taskCategories.progressionId, id));
-    const progressionTasks = tx.select({ id: tasks.id }).from(tasks)
-      .where(inArray(tasks.categoryId, categories));
-
-    tx.delete(pullRequests).where(inArray(pullRequests.taskId, progressionTasks)).run();
-    tx.delete(tasks).where(inArray(tasks.categoryId, categories)).run();
-    tx.delete(taskCategories).where(eq(taskCategories.progressionId, id)).run();
-    tx.delete(userAccess).where(eq(userAccess.progressionId, id)).run();
-    tx.delete(progressions).where(owned).run();
-    return true;
+    return owned ? deleteProgressions(tx, owned) > 0 : false;
   }, { behavior: "immediate" });
 
   if (!deleted) return unavailable;

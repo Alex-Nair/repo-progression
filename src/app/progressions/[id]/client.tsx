@@ -9,20 +9,71 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
-import { CategoryDialog, ConfirmDialog, MemberDialog, PreviewDialog, TaskDialog } from "./dialogs";
-import { displayColour, ProgressionIcon, type Category, type Member, type Permissions, type Progression, type Task } from "./model";
+import { BoardMutationContext, CategoryDialog, ConfirmDialog, MemberDialog, PullRequestDialog, TaskDialog, useBoardSubmission } from "./dialogs";
+import { mutateBoard } from "./actions";
+import { displayColour, ProgressionIcon, type BoardChange, type BoardOperation, type Category, type Member, type Permissions, type Progression, type Task } from "./model";
 
 const alphabetically = (a: string, b: string) => a.localeCompare(b, "en", { sensitivity: "base" });
 
+const pullRequestStatus = {
+  awaiting: { order: 0, label: "Awaiting status", style: "border-border" },
+  accepted: { order: 1, label: "Accepted · merged", style: "border-emerald-500/40 bg-emerald-500/10" },
+  rejected: { order: 2, label: "Rejected · closed without merging", style: "border-rose-500/40 bg-rose-500/10" },
+};
+
+function updateCategories(categories: Category[], change: Exclude<BoardChange, { kind: "member" | "reload" }>) {
+  switch (change.kind) {
+    case "category": {
+      const previous = categories.find((category) => category.id === change.row.id);
+      const category = { ...change.row, tasks: previous?.tasks ?? [] };
+      return previous
+        ? categories.map((item) => item.id === category.id ? category : item)
+        : [...categories, category];
+    }
+    case "deleteCategory":
+      return categories.filter((category) => category.id !== change.id);
+    case "task": {
+      const previous = categories.flatMap((category) => category.tasks).find((task) => task.id === change.row.id);
+      const task = { ...change.row, pullRequests: previous?.pullRequests ?? [] };
+      return categories.map((category) => {
+        const remaining = category.tasks.filter((item) => item.id !== task.id);
+        return { ...category, tasks: category.id === task.categoryId ? [...remaining, task] : remaining };
+      });
+    }
+    case "deleteTask":
+      return categories.map((category) => ({
+        ...category, tasks: category.tasks.filter((task) => task.id !== change.id),
+      }));
+    case "pullRequest":
+      return categories.map((category) => ({
+        ...category,
+        tasks: category.tasks.map((task) => task.id === change.row.taskId
+          ? { ...task, pullRequests: [...task.pullRequests.filter((request) => request.id !== change.row.id), change.row] }
+          : task),
+      }));
+    case "deletePullRequest":
+      return categories.map((category) => ({
+        ...category,
+        tasks: category.tasks.map((task) => task.id === change.taskId
+          ? { ...task, pullRequests: task.pullRequests.filter((request) => request.id !== change.id) }
+          : task),
+      }));
+  }
+}
+
 function TaskDetails({
-  task, categories, item, taskClass, permissions,
-}: { task: Task; categories: Category[]; item: string; taskClass: string; permissions: Permissions }) {
+  task, categories, item, taskClass, permissions, viewerId,
+}: { task: Task; categories: Category[]; item: string; taskClass: string; permissions: Permissions; viewerId: number }) {
   const StatusIcon = task.complete ? Check : Circle;
   const canReview = permissions.admin || permissions.review;
   const canEdit = canReview || (item === "Issue" && permissions.contribute);
+  const completion = useBoardSubmission({ kind: "setComplete", id: task.id, complete: !task.complete });
+  const requests = [...task.pullRequests].sort((a, b) =>
+    pullRequestStatus[a.status].order - pullRequestStatus[b.status].order || alphabetically(a.name, b.name),
+  );
 
   return (
-    <Dialog>
+    <Dialog open={completion.open} onOpenChange={completion.changeOpen}>
       <DialogTrigger className={`flex w-full items-start gap-2.5 rounded-lg px-3 py-3 text-left text-sm font-medium shadow-sm transition hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current ${task.complete ? "bg-emerald-100 text-emerald-950" : taskClass}`}>
         <ProgressionIcon name={task.icon} className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 flex-1 wrap-anywhere">{task.name}</span>
@@ -46,46 +97,54 @@ function TaskDetails({
           <h3 className="flex items-center gap-2 font-semibold">
             <GitPullRequest aria-hidden className="size-4" /> Pull requests
           </h3>
-          {task.pullRequests.length ? (
+          {requests.length ? (
             <ul className="grid gap-2">
-              {task.pullRequests.map((request) => (
-                <li key={request.id} className="grid gap-1 rounded-lg border border-border p-3">
+              {requests.map((request) => (
+                <li key={request.id} className={`grid gap-1 rounded-lg border p-3 ${pullRequestStatus[request.status].style}`}>
                   <p className="font-medium wrap-anywhere">{request.name}</p>
+                  <p className="text-xs text-muted-foreground">{pullRequestStatus[request.status].label}</p>
                   {request.description && <p className="wrap-anywhere text-muted-foreground">{request.description}</p>}
                   <a href={request.pullRequestLink} className="wrap-anywhere text-primary underline underline-offset-4">{request.pullRequestLink}</a>
+                  {item === "Task" && (canReview || request.issuingUserId === viewerId) && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <PullRequestDialog taskId={task.id} request={request}
+                        trigger={<DialogTrigger render={<Button type="button" variant="outline" aria-label={`Edit pull request ${request.name}`} />}>Edit</DialogTrigger>}
+                      />
+                      <ConfirmDialog
+                        operation={{ kind: "deletePullRequest", id: request.id }}
+                        label="Delete Pull Request"
+                        description={`Are you sure you want to remove ${request.name} from this task?`}
+                      />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
           ) : <p className="text-muted-foreground">No pull requests yet.</p>}
           {item === "Task" && (permissions.admin || permissions.contribute) && (
-            <PreviewDialog
+            <PullRequestDialog taskId={task.id}
               trigger={<DialogTrigger render={<Button type="button" variant="outline" className="w-fit" />}>Add Pull Request</DialogTrigger>}
-              title="Add Pull Request"
-              description="Enter the details of the pull request for this task."
-              submit="Add Pull Request"
-              fields={[
-                { name: "name", label: "Name", kind: "text" },
-                { name: "description", label: "Description", kind: "textarea" },
-                { name: "pullRequestLink", label: "Pull request URL", kind: "text" },
-              ]}
             />
           )}
         </section>
 
+        {completion.errors.form && <p role="alert" className="text-sm text-rose-300">{completion.errors.form}</p>}
         <DialogFooter className="sm:flex-wrap">
           <DialogClose render={<Button type="button" variant="outline" />}>Close</DialogClose>
-          {canReview && <Button type="button" variant="outline">{task.complete ? "Mark Incomplete" : "Mark Complete"}</Button>}
+          {canReview && <Button type="button" variant="outline" disabled={completion.pending} onClick={() => completion.submit()}>{task.complete ? "Mark Incomplete" : "Mark Complete"}</Button>}
           {canEdit && <TaskDialog task={task} categories={categories} item={item}
             trigger={<DialogTrigger render={<Button type="button" />}>Edit</DialogTrigger>}
           />}
-          {permissions.admin && <ConfirmDialog label={`Delete ${item}`} description={`Are you sure you want to delete ${task.name}?`} />}
+          {permissions.admin && <ConfirmDialog operation={{ kind: "deleteTask", id: task.id }} label={`Delete ${item}`} description={`Are you sure you want to delete ${task.name}?`} />}
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
 }
 
-function Board({ categories, issue, permissions }: { categories: Category[]; issue: boolean; permissions: Permissions }) {
+function Board({ categories, issue, permissions, viewerId }: {
+  categories: Category[]; issue: boolean; permissions: Permissions; viewerId: number;
+}) {
   const item = issue ? "Issue" : "Task";
   const visible = [...categories].sort((a, b) =>
     alphabetically(a.colour, b.colour) || alphabetically(a.name, b.name),
@@ -120,7 +179,7 @@ function Board({ categories, issue, permissions }: { categories: Category[]; iss
                   <ul className="mt-4 grid gap-2">
                     {sortedTasks.map((task) => (
                       <li key={task.id}>
-                        <TaskDetails task={task} categories={visible} item={item} taskClass={colour.task} permissions={permissions} />
+                        <TaskDetails task={task} categories={visible} item={item} taskClass={colour.task} permissions={permissions} viewerId={viewerId} />
                       </li>
                     ))}
                   </ul>
@@ -168,7 +227,7 @@ function Information({ progression, ownerName, members, admin }: {
           {sortedMembers.map(([id, member]) => (
             <li key={id} className="flex flex-wrap items-center justify-between gap-3 py-3">
               <span className="min-w-0 font-medium wrap-anywhere">{member.username}</span>
-              {admin && <MemberDialog member={member}
+              {admin && <MemberDialog member={member} userId={Number(id)}
                 trigger={<DialogTrigger render={<Button type="button" variant="outline" aria-label={`Edit permissions for ${member.username}`} />}>Edit permissions</DialogTrigger>}
               />}
             </li>
@@ -184,37 +243,60 @@ function Information({ progression, ownerName, members, admin }: {
   );
 }
 
-export default function ProgressionPageClient({ progression, categories, ownerName, members, permissions }: {
+export default function ProgressionPageClient({ progression, categories, ownerName, members, permissions, viewerId }: {
   progression: Progression;
   categories: Category[];
   ownerName: string;
   members: Record<number, Member>;
   permissions: Permissions;
+  viewerId: number;
 }) {
-  const [taskCategories] = useState(() => categories.filter((category) => !category.isIssue));
-  const [issueCategories] = useState(() => categories.filter((category) => category.isIssue));
-  const [information] = useState(() => ({ progression, ownerName, members }));
+  const [taskCategories, setTaskCategories] = useState(() => categories.filter((category) => !category.isIssue));
+  const [issueCategories, setIssueCategories] = useState(() => categories.filter((category) => category.isIssue));
+  const [information, setInformation] = useState(() => ({ progression, ownerName, members }));
+
+  async function submitMutation(operation: BoardOperation, form: FormData) {
+    const result = await mutateBoard(progression.id, operation, form);
+    if ("errors" in result) return result.errors;
+
+    const { change } = result;
+    if (change.kind === "reload") {
+      window.location.reload();
+    } else if (change.kind === "member") {
+      setInformation((current) => {
+        const nextMembers = { ...current.members };
+        if (change.member) nextMembers[change.id] = change.member;
+        else delete nextMembers[change.id];
+        return { ...current, members: nextMembers };
+      });
+    } else {
+      const setCategories = change.isIssue ? setIssueCategories : setTaskCategories;
+      setCategories((current) => updateCategories(current, change));
+    }
+  }
 
   return (
-    <main className="landing-background flex flex-1 flex-col">
-      <Tabs.Root defaultValue="tasks">
-        <nav aria-label="Progression navigation" className="border-b border-border bg-card/85 px-4 sm:px-8">
-          <Tabs.List aria-label="Progression sections" className="mx-auto flex max-w-7xl gap-1">
-            {["Tasks", "Issues", "Information"].map((label) => (
-              <Tabs.Tab key={label} value={label.toLowerCase()}
-                className="border-b-2 border-transparent px-3 py-4 text-sm font-medium text-muted-foreground outline-none hover:text-foreground data-active:border-primary data-active:text-primary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-5">
-                {label}
-              </Tabs.Tab>
-            ))}
-          </Tabs.List>
-        </nav>
-        <div className="mx-auto w-full max-w-7xl px-4 pt-8 pb-36 sm:px-8">
-          <h1 className="mb-6 text-2xl font-semibold tracking-tight wrap-anywhere sm:text-3xl">{information.progression.name}</h1>
-          <Tabs.Panel value="tasks"><Board categories={taskCategories} issue={false} permissions={permissions} /></Tabs.Panel>
-          <Tabs.Panel value="issues"><Board categories={issueCategories} issue permissions={permissions} /></Tabs.Panel>
-          <Tabs.Panel value="information"><Information {...information} admin={permissions.admin} /></Tabs.Panel>
-        </div>
-      </Tabs.Root>
-    </main>
+    <BoardMutationContext.Provider value={submitMutation}>
+      <main className="landing-background flex flex-1 flex-col">
+        <Tabs.Root defaultValue="tasks">
+          <nav aria-label="Progression navigation" className="border-b border-border bg-card/85 px-4 sm:px-8">
+            <Tabs.List aria-label="Progression sections" className="mx-auto flex max-w-7xl gap-1">
+              {["Tasks", "Issues", "Information"].map((label) => (
+                <Tabs.Tab key={label} value={label.toLowerCase()}
+                  className="border-b-2 border-transparent px-3 py-4 text-sm font-medium text-muted-foreground outline-none hover:text-foreground data-active:border-primary data-active:text-primary focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-5">
+                  {label}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+          </nav>
+          <div className="mx-auto w-full max-w-7xl px-4 pt-8 pb-36 sm:px-8">
+            <h1 className="mb-6 text-2xl font-semibold tracking-tight wrap-anywhere sm:text-3xl">{information.progression.name}</h1>
+            <Tabs.Panel value="tasks"><Board categories={taskCategories} issue={false} permissions={permissions} viewerId={viewerId} /></Tabs.Panel>
+            <Tabs.Panel value="issues"><Board categories={issueCategories} issue permissions={permissions} viewerId={viewerId} /></Tabs.Panel>
+            <Tabs.Panel value="information"><Information {...information} admin={permissions.admin} /></Tabs.Panel>
+          </div>
+        </Tabs.Root>
+      </main>
+    </BoardMutationContext.Provider>
   );
 }

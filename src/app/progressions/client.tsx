@@ -20,11 +20,15 @@ import ProgressionCard, {
 } from "./progression";
 import { createProgression } from "./server";
 
-export default function ProgressionsClient({ progressions }: { progressions: Progression[] }) {
+const byName = (a: Progression, b: Progression) => a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+
+export default function ProgressionsClient({ progressions, sharedProgressions }: {
+  progressions: Progression[];
+  sharedProgressions: (Progression & { ownerName: string })[];
+}) {
   const dialog = useProgressionDialog(createProgression);
-  const sortedProgressions = [...progressions].sort((a, b) =>
-    a.name.localeCompare(b.name, "en", { sensitivity: "base" }),
-  );
+  const sortedProgressions = [...progressions].sort(byName);
+  const sortedShared = [...sharedProgressions].sort(byName);
 
   return (
     <main className="landing-background flex flex-1 flex-col px-5 pb-28 pt-12 sm:px-8 sm:pt-16">
@@ -41,6 +45,18 @@ export default function ProgressionsClient({ progressions }: { progressions: Pro
         ) : (
           <p className="text-muted-foreground">Create your first progression to get started</p>
         )}
+        <section className="mt-10" aria-labelledby="shared-progressions">
+          <h2 id="shared-progressions" className="mb-4 text-xl font-semibold">Shared Progressions</h2>
+          {sortedShared.length ? (
+            <ul className="grid gap-3">
+              {sortedShared.map((progression) => (
+                <li key={progression.id}>
+                  <ProgressionCard progression={progression} ownerName={progression.ownerName} />
+                </li>
+              ))}
+            </ul>
+          ) : <p className="text-muted-foreground">No progressions have been shared with you.</p>}
+        </section>
       </section>
 
       <Dialog open={dialog.open} onOpenChange={dialog.onOpenChange}>

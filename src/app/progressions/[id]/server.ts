@@ -6,6 +6,7 @@ import { getDatabase } from "@/db";
 import { progressions, userAccess } from "@/db/schema";
 import { getSession } from "@/lib/auth";
 import type { Member, Permissions } from "./model";
+import { loadPullRequestStatuses } from "./github";
 
 export async function loadProgression(id: string) {
   const account = await getSession();
@@ -57,5 +58,19 @@ export async function loadProgression(id: string) {
     review: admin || grant?.reviewAccess === true,
   };
 
-  return { progression, categories, ownerName: owner.username, members, permissions };
+  const statuses = await loadPullRequestStatuses(categories.flatMap(({ tasks }) =>
+    tasks.flatMap(({ pullRequests }) => pullRequests.map(({ pullRequestLink }) => pullRequestLink)),
+  ));
+  const board = categories.map((category) => ({
+    ...category,
+    tasks: category.tasks.map((task) => ({
+      ...task,
+      pullRequests: task.pullRequests.map((request) => ({
+        ...request,
+        status: statuses.get(request.pullRequestLink) ?? "awaiting" as const,
+      })),
+    })),
+  }));
+
+  return { progression, categories: board, ownerName: owner.username, members, permissions, viewerId: account.id };
 }

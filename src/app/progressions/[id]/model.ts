@@ -5,10 +5,11 @@ import {
 } from "lucide-react";
 import { createElement } from "react";
 import type { progressions, pullRequests, taskCategories, tasks, userAccess, users } from "@/db/schema";
+import type { PullRequestStatus } from "./github";
 
 export type Progression = typeof progressions.$inferSelect;
 export type Task = typeof tasks.$inferSelect & {
-  pullRequests: (typeof pullRequests.$inferSelect)[];
+  pullRequests: (typeof pullRequests.$inferSelect & { status: PullRequestStatus })[];
 };
 export type Category = typeof taskCategories.$inferSelect & { tasks: Task[] };
 export type Member = Pick<typeof users.$inferSelect, "username"> &
@@ -41,3 +42,21 @@ export function ProgressionIcon({ name, className }: { name: string; className: 
 export function displayColour(name: string) {
   return Object.hasOwn(colours, name) ? colours[name as keyof typeof colours] : colours.purple;
 }
+
+export type BoardOperation =
+  | { kind: "saveCategory"; isIssue: boolean; id?: number }
+  | { kind: "saveTask"; isIssue: boolean; id?: number }
+  | { kind: "deleteCategory" | "deleteTask" | "addPullRequest" | "editPullRequest" | "deletePullRequest" | "removeMember"; id: number }
+  | { kind: "setComplete"; id: number; complete: boolean }
+  | { kind: "saveMember"; id?: number };
+
+export type BoardChange =
+  | { kind: "category"; isIssue: boolean; row: Omit<Category, "tasks"> }
+  | { kind: "task"; isIssue: boolean; row: Omit<Task, "pullRequests"> }
+  | { kind: "deleteCategory" | "deleteTask"; isIssue: boolean; id: number }
+  | { kind: "pullRequest"; isIssue: boolean; row: Task["pullRequests"][number] }
+  | { kind: "deletePullRequest"; isIssue: boolean; id: number; taskId: number }
+  | { kind: "member"; id: number; member: Member | null }
+  | { kind: "reload" };
+
+export type BoardErrors = Partial<Record<string, string>>;
