@@ -3,7 +3,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { getDatabase } from "@/db";
+import { getDatabase, writeTransaction } from "@/db";
 import { deleteProgressions } from "@/db/delete-progressions";
 import { progressions, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
@@ -46,8 +46,8 @@ async function validateProgression(form: FormData, ownerId: number, exceptId?: n
 
   if (!name) {
     errors.name = "Enter a progression name.";
-  } else if (getDatabase().select({ id: progressions.id }).from(progressions)
-    .where(nameConflict(ownerId, name, exceptId)).get()) {
+  } else if ((await getDatabase().select({ id: progressions.id }).from(progressions)
+    .where(nameConflict(ownerId, name, exceptId)).limit(1)).length) {
     errors.name = duplicateName;
   }
   if (!match || match[2] === "." || match[2] === "..") {
@@ -92,12 +92,14 @@ export async function createProgression(form: FormData): Promise<ProgressionErro
   if (!result.values) return result.errors;
   const { values } = result;
 
-  const db = getDatabase();
-  const created = db.transaction((tx) => {
-    if (tx.select({ id: progressions.id }).from(progressions).where(nameConflict(account.id, values.name)).get()) return;
-    return tx.insert(progressions).values({ ...values, ownerId: account.id })
-      .returning({ id: progressions.id }).get();
-  }, { behavior: "immediate" });
+  const created = await writeTransaction(async (tx) => {
+    const [conflict] = await tx.select({ id: progressions.id }).from(progressions)
+      .where(nameConflict(account.id, values.name)).limit(1);
+    if (conflict) return;
+    const [row] = await tx.insert(progressions).values({ ...values, ownerId: account.id })
+      .returning({ id: progressions.id });
+    return row;
+  });
 
   if (!created) return { name: duplicateName };
   revalidatePath(listPath);
@@ -109,18 +111,22 @@ export async function editProgression(id: number, form: FormData): Promise<Progr
   if (!Number.isSafeInteger(id) || id < 1) return unavailable;
   const db = getDatabase();
   const owned = ownedProgression(id, account.id);
-  if (!db.select({ id: progressions.id }).from(progressions).where(owned).get()) return unavailable;
+  const [existing] = await db.select({ id: progressions.id }).from(progressions).where(owned).limit(1);
+  if (!existing) return unavailable;
 
   const result = await validateProgression(form, account.id, id);
   if (!result.values) return result.errors;
   const { values } = result;
 
-  const errors = db.transaction((tx) => {
-    if (tx.select({ id: progressions.id }).from(progressions).where(nameConflict(account.id, values.name, id)).get()) {
+  const errors = await writeTransaction(async (tx) => {
+    const [conflict] = await tx.select({ id: progressions.id }).from(progressions)
+      .where(nameConflict(account.id, values.name, id)).limit(1);
+    if (conflict) {
       return { name: duplicateName };
     }
-    if (!tx.update(progressions).set(values).where(owned).run().changes) return unavailable;
-  }, { behavior: "immediate" });
+    const updated = await tx.update(progressions).set(values).where(owned);
+    if (!updated.rowCount) return unavailable;
+  });
 
   if (errors) return errors;
   revalidatePath(listPath);
@@ -135,21 +141,23 @@ export async function transferProgression(id: number, form: FormData): Promise<P
     return { "new-owner-username": "Enter the new owner's username." };
   }
 
-  const errors = getDatabase().transaction((tx) => {
+  const errors = await writeTransaction(async (tx) => {
     const owned = ownedProgression(id, account.id);
-    const progression = tx.select({ name: progressions.name }).from(progressions).where(owned).get();
+    const [progression] = await tx.select({ name: progressions.name }).from(progressions).where(owned).limit(1);
     if (!progression) return unavailable;
 
-    const newOwner = tx.select({ id: users.id }).from(users)
-      .where(eq(users.username, username.trim().toLowerCase())).get();
+    const [newOwner] = await tx.select({ id: users.id }).from(users)
+      .where(eq(users.username, username.trim().toLowerCase())).limit(1);
     if (!newOwner) return { "new-owner-username": "No user has that username." };
     if (newOwner.id === account.id) return { "new-owner-username": "You already own this progression." };
-    if (tx.select({ id: progressions.id }).from(progressions).where(nameConflict(newOwner.id, progression.name)).get()) {
+    const [conflict] = await tx.select({ id: progressions.id }).from(progressions)
+      .where(nameConflict(newOwner.id, progression.name)).limit(1);
+    if (conflict) {
       return { "new-owner-username": "This user already owns a progression with this name." };
     }
 
-    tx.update(progressions).set({ ownerId: newOwner.id }).where(owned).run();
-  }, { behavior: "immediate" });
+    await tx.update(progressions).set({ ownerId: newOwner.id }).where(owned);
+  });
 
   if (errors) return errors;
   revalidatePath(listPath);
@@ -160,10 +168,10 @@ export async function deleteProgression(id: number): Promise<ProgressionErrors |
   const account = await requireAccount();
   if (!Number.isSafeInteger(id) || id < 1) return unavailable;
 
-  const deleted = getDatabase().transaction((tx) => {
+  const deleted = await writeTransaction(async (tx) => {
     const owned = ownedProgression(id, account.id);
-    return owned ? deleteProgressions(tx, owned) > 0 : false;
-  }, { behavior: "immediate" });
+    return owned ? (await deleteProgressions(tx, owned)) > 0 : false;
+  });
 
   if (!deleted) return unavailable;
   revalidatePath(listPath);

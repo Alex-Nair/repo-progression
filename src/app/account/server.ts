@@ -23,7 +23,7 @@ export async function changeUsername(formData: FormData) {
     };
   }
 
-  const result = updateAccountIdentifier(userId, "username", username);
+  const result = await updateAccountIdentifier(userId, "username", username);
   if (result === "taken") {
     return { field: "new-username", message: "That username is already in use." };
   }
@@ -38,7 +38,7 @@ export async function changeEmail(formData: FormData) {
     return { field: "new-email", message: "Enter a valid email address." };
   }
 
-  const result = updateAccountIdentifier(userId, "email", email);
+  const result = await updateAccountIdentifier(userId, "email", email);
   if (result === "taken") {
     return { field: "new-email", message: "That email address is already in use." };
   }

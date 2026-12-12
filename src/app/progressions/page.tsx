@@ -17,9 +17,9 @@ async function Progressions() {
     description: progressions.description,
     githubRepoLink: progressions.githubRepoLink,
   };
-  const owned = db.select(columns).from(progressions)
-    .where(eq(progressions.ownerId, account.id)).all();
-  const shared = db.select({ ...columns, ownerName: users.username })
+  const owned = await db.select(columns).from(progressions)
+    .where(eq(progressions.ownerId, account.id));
+  const shared = await db.select({ ...columns, ownerName: users.username })
     .from(userAccess)
     .innerJoin(progressions, eq(progressions.id, userAccess.progressionId))
     .innerJoin(users, eq(users.id, progressions.ownerId))
@@ -27,7 +27,7 @@ async function Progressions() {
       eq(userAccess.userId, account.id),
       ne(progressions.ownerId, account.id),
       or(eq(userAccess.readAccess, true), eq(userAccess.administratorAccess, true)),
-    )).all();
+    ));
 
   return <ProgressionsClient progressions={owned} sharedProgressions={shared} />;
 }

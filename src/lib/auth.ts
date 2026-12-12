@@ -40,7 +40,7 @@ export async function getSession() {
   const userId = Number(auth.session.userId);
   if (!Number.isSafeInteger(userId) || userId < 1) return null;
 
-  const account = getDatabase().select({ username: users.username, email: users.email }).from(users).where(eq(users.id, userId)).get();
+  const [account] = await getDatabase().select({ username: users.username, email: users.email }).from(users).where(eq(users.id, userId)).limit(1);
 
   if (!account) return null;
 

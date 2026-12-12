@@ -5,8 +5,8 @@ import { defineConfig } from "drizzle-kit";
 if (existsSync(".env.local")) loadEnvFile(".env.local");
 
 export default defineConfig({
-  dialect: "sqlite",
+  dialect: "postgresql",
   schema: "./src/db/schema.ts",
-  out: "./drizzle",
-  dbCredentials: { url: process.env.SQLITE_PATH || "./repo-progression.sqlite" },
+  out: "./drizzle/postgresql",
+  dbCredentials: { url: process.env.DATABASE_URL?.trim() ?? "" },
 });

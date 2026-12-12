@@ -2,7 +2,7 @@
 
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { redirect } from "next/navigation";
-import { getDatabase } from "@/db";
+import { getDatabase, writeTransaction } from "@/db";
 import { progressions, pullRequests, taskCategories, tasks, userAccess, users } from "@/db/schema";
 import { getSession } from "@/lib/auth";
 import { fetchPullRequest, parsePullRequestLink, type PullRequestStatus } from "./github";
@@ -22,14 +22,14 @@ function validId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function viewer(db: Database, progressionId: number, userId: number) {
-  const progression = db.select({ ownerId: progressions.ownerId }).from(progressions)
-    .where(eq(progressions.id, progressionId)).get();
+async function viewer(db: Database, progressionId: number, userId: number) {
+  const [progression] = await db.select({ ownerId: progressions.ownerId }).from(progressions)
+    .where(eq(progressions.id, progressionId)).limit(1);
   if (!progression) return null;
 
-  const grant = db.select().from(userAccess).where(and(
+  const [grant] = await db.select().from(userAccess).where(and(
     eq(userAccess.progressionId, progressionId), eq(userAccess.userId, userId),
-  )).get();
+  )).limit(1);
   const admin = progression.ownerId === userId || grant?.administratorAccess === true;
   if (!admin && !grant?.readAccess) return null;
   return {
@@ -40,20 +40,22 @@ function viewer(db: Database, progressionId: number, userId: number) {
   };
 }
 
-function categoryIn(db: Database, progressionId: number, id: unknown) {
+async function categoryIn(db: Database, progressionId: number, id: unknown) {
   if (!validId(id)) return undefined;
-  return db.select().from(taskCategories)
-    .where(and(eq(taskCategories.id, id), eq(taskCategories.progressionId, progressionId))).get();
+  const [row] = await db.select().from(taskCategories)
+    .where(and(eq(taskCategories.id, id), eq(taskCategories.progressionId, progressionId))).limit(1);
+  return row;
 }
 
-function taskIn(db: Database, progressionId: number, id: unknown) {
+async function taskIn(db: Database, progressionId: number, id: unknown) {
   if (!validId(id)) return undefined;
-  return db.select({ task: tasks, isIssue: taskCategories.isIssue }).from(tasks)
+  const [row] = await db.select({ task: tasks, isIssue: taskCategories.isIssue }).from(tasks)
     .innerJoin(taskCategories, eq(tasks.categoryId, taskCategories.id))
-    .where(and(eq(tasks.id, id), eq(taskCategories.progressionId, progressionId))).get();
+    .where(and(eq(tasks.id, id), eq(taskCategories.progressionId, progressionId))).limit(1);
+  return row;
 }
 
-function manageablePullRequest(
+async function manageablePullRequest(
   db: Database,
   progressionId: number,
   id: unknown,
@@ -61,7 +63,7 @@ function manageablePullRequest(
   review: boolean,
 ) {
   if (!validId(id)) return undefined;
-  return db.select({ id: pullRequests.id, taskId: pullRequests.taskId }).from(pullRequests)
+  const [row] = await db.select({ id: pullRequests.id, taskId: pullRequests.taskId }).from(pullRequests)
     .innerJoin(tasks, eq(tasks.id, pullRequests.taskId))
     .innerJoin(taskCategories, eq(taskCategories.id, tasks.categoryId))
     .where(and(
@@ -69,7 +71,8 @@ function manageablePullRequest(
       eq(taskCategories.progressionId, progressionId),
       eq(taskCategories.isIssue, false),
       review ? undefined : eq(pullRequests.issuingUserId, userId),
-    )).get();
+    )).limit(1);
+  return row;
 }
 
 export async function mutateBoard(progressionId: number, operation: BoardOperation, form: FormData): Promise<Result> {
@@ -83,12 +86,12 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
   let verifiedPullRequest: { url: string; status: PullRequestStatus } | undefined;
 
   if (operation.kind === "addPullRequest" || operation.kind === "editPullRequest") {
-    const access = viewer(db, progressionId, account.id);
+    const access = await viewer(db, progressionId, account.id);
     if (!access) return denied;
     if (operation.kind === "addPullRequest") {
-      const target = taskIn(db, progressionId, operation.id);
+      const target = await taskIn(db, progressionId, operation.id);
       if (!access.contribute || !target || target.isIssue) return denied;
-    } else if (!manageablePullRequest(db, progressionId, operation.id, account.id, access.review)) {
+    } else if (!await manageablePullRequest(db, progressionId, operation.id, account.id, access.review)) {
       return denied;
     }
 
@@ -104,24 +107,24 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
     verifiedPullRequest = { url: parsed.url, status };
   }
 
-  return db.transaction((tx): Result => {
-    const access = viewer(tx, progressionId, account.id);
+  return writeTransaction(async (tx): Promise<Result> => {
+    const access = await viewer(tx, progressionId, account.id);
     if (!access) return denied;
 
     switch (operation.kind) {
       case "saveCategory": {
         if (!access.admin || typeof operation.isIssue !== "boolean") return denied;
         const { id, isIssue } = operation;
-        if (id !== undefined && categoryIn(tx, progressionId, id)?.isIssue !== isIssue) return denied;
+        if (id !== undefined && (await categoryIn(tx, progressionId, id))?.isIssue !== isIssue) return denied;
 
         const colour = text(form, "colour");
         const errors: BoardErrors = {};
         if (!name) errors.name = "Enter a category name.";
         else {
-          const names = tx.select({ name: taskCategories.name }).from(taskCategories).where(and(
+          const names = await tx.select({ name: taskCategories.name }).from(taskCategories).where(and(
             eq(taskCategories.progressionId, progressionId), eq(taskCategories.isIssue, isIssue),
             id === undefined ? undefined : ne(taskCategories.id, id),
-          )).all();
+          ));
           if (names.some((category) => category.name.toLowerCase() === name.toLowerCase())) {
             errors.name = "A category with this name already exists on this board.";
           }
@@ -131,20 +134,20 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
         if (Object.keys(errors).length) return { errors };
 
         const values = { name, description, colour, icon };
-        const row = id === undefined
-          ? tx.insert(taskCategories).values({ ...values, progressionId, isIssue }).returning().get()
-          : tx.update(taskCategories).set(values).where(eq(taskCategories.id, id)).returning().get();
+        const [row] = id === undefined
+          ? await tx.insert(taskCategories).values({ ...values, progressionId, isIssue }).returning()
+          : await tx.update(taskCategories).set(values).where(eq(taskCategories.id, id)).returning();
         return { change: { kind: "category", isIssue, row } };
       }
       case "saveTask": {
         const { id, isIssue } = operation;
         if (typeof isIssue !== "boolean") return denied;
-        const current = id === undefined ? undefined : taskIn(tx, progressionId, id);
+        const current = id === undefined ? undefined : await taskIn(tx, progressionId, id);
         if (id !== undefined && (!current || current.isIssue !== isIssue)) return denied;
         if (!access.admin && !(isIssue && access.contribute) && !(current && access.review)) return denied;
 
         const rawCategoryId = text(form, "categoryId");
-        const category = categoryIn(tx, progressionId, /^[1-9]\d*$/.test(rawCategoryId) ? Number(rawCategoryId) : null);
+        const category = await categoryIn(tx, progressionId, /^[1-9]\d*$/.test(rawCategoryId) ? Number(rawCategoryId) : null);
         const errors: BoardErrors = {};
         if (!name) errors.name = `Enter a ${isIssue ? "issue" : "task"} name.`;
         if (icon && !Object.hasOwn(icons, icon)) errors.icon = "Choose a listed icon.";
@@ -155,59 +158,59 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
         if (Object.keys(errors).length) return { errors };
 
         const values = { name, description, icon, categoryId: category.id };
-        const row = current
-          ? tx.update(tasks).set(values).where(eq(tasks.id, current.task.id)).returning().get()
-          : tx.insert(tasks).values(values).returning().get();
+        const [row] = current
+          ? await tx.update(tasks).set(values).where(eq(tasks.id, current.task.id)).returning()
+          : await tx.insert(tasks).values(values).returning();
         return { change: { kind: "task", isIssue, row } };
       }
       case "setComplete": {
         if (!access.review || typeof operation.complete !== "boolean") return denied;
-        const target = taskIn(tx, progressionId, operation.id);
+        const target = await taskIn(tx, progressionId, operation.id);
         if (!target) return denied;
-        const row = tx.update(tasks).set({ complete: operation.complete })
-          .where(eq(tasks.id, target.task.id)).returning().get();
+        const [row] = await tx.update(tasks).set({ complete: operation.complete })
+          .where(eq(tasks.id, target.task.id)).returning();
         return { change: { kind: "task", isIssue: target.isIssue, row } };
       }
       case "addPullRequest": {
-        const target = taskIn(tx, progressionId, operation.id);
+        const target = await taskIn(tx, progressionId, operation.id);
         if (!access.contribute || !target || target.isIssue || !verifiedPullRequest) return denied;
-        const row = tx.insert(pullRequests).values({
+        const [row] = await tx.insert(pullRequests).values({
           taskId: target.task.id, issuingUserId: account.id, name, description,
           pullRequestLink: verifiedPullRequest.url,
-        }).returning().get();
+        }).returning();
         return { change: { kind: "pullRequest", isIssue: target.isIssue, row: { ...row, status: verifiedPullRequest.status } } };
       }
       case "editPullRequest":
       case "deletePullRequest": {
-        const target = manageablePullRequest(tx, progressionId, operation.id, account.id, access.review);
+        const target = await manageablePullRequest(tx, progressionId, operation.id, account.id, access.review);
         if (!target) return denied;
         const request = eq(pullRequests.id, target.id);
         if (operation.kind === "deletePullRequest") {
-          tx.delete(pullRequests).where(request).run();
+          await tx.delete(pullRequests).where(request);
           return { change: { kind: "deletePullRequest", isIssue: false, ...target } };
         }
         if (!verifiedPullRequest) return denied;
-        const row = tx.update(pullRequests).set({
+        const [row] = await tx.update(pullRequests).set({
           name, description, pullRequestLink: verifiedPullRequest.url,
-        }).where(request).returning().get();
+        }).where(request).returning();
         return { change: { kind: "pullRequest", isIssue: false, row: { ...row, status: verifiedPullRequest.status } } };
       }
       case "deleteTask": {
         if (!access.admin) return denied;
-        const target = taskIn(tx, progressionId, operation.id);
+        const target = await taskIn(tx, progressionId, operation.id);
         if (!target) return denied;
-        tx.delete(pullRequests).where(eq(pullRequests.taskId, target.task.id)).run();
-        tx.delete(tasks).where(eq(tasks.id, target.task.id)).run();
+        await tx.delete(pullRequests).where(eq(pullRequests.taskId, target.task.id));
+        await tx.delete(tasks).where(eq(tasks.id, target.task.id));
         return { change: { kind: "deleteTask", isIssue: target.isIssue, id: target.task.id } };
       }
       case "deleteCategory": {
         if (!access.admin) return denied;
-        const category = categoryIn(tx, progressionId, operation.id);
+        const category = await categoryIn(tx, progressionId, operation.id);
         if (!category) return denied;
         const categoryTasks = tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.categoryId, category.id));
-        tx.delete(pullRequests).where(inArray(pullRequests.taskId, categoryTasks)).run();
-        tx.delete(tasks).where(eq(tasks.categoryId, category.id)).run();
-        tx.delete(taskCategories).where(eq(taskCategories.id, category.id)).run();
+        await tx.delete(pullRequests).where(inArray(pullRequests.taskId, categoryTasks));
+        await tx.delete(tasks).where(eq(tasks.categoryId, category.id));
+        await tx.delete(taskCategories).where(eq(taskCategories.id, category.id));
         return { change: { kind: "deleteCategory", isIssue: category.isIssue, id: category.id } };
       }
       case "saveMember":
@@ -218,19 +221,19 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
         if (!editing && !username) return { errors: { username: "Enter a username." } };
         if (editing && !validId(operation.id)) return denied;
 
-        const user = tx.select({ id: users.id, username: users.username }).from(users)
-          .where(editing && validId(operation.id) ? eq(users.id, operation.id) : eq(users.username, username)).get();
+        const [user] = await tx.select({ id: users.id, username: users.username }).from(users)
+          .where(editing && validId(operation.id) ? eq(users.id, operation.id) : eq(users.username, username)).limit(1);
         if (!user) return editing ? denied : { errors: { username: "No user has that username." } };
         if (!editing && user.id === access.ownerId) return { errors: { username: "This user already owns the progression." } };
 
         const membership = and(eq(userAccess.progressionId, progressionId), eq(userAccess.userId, user.id));
-        const existing = tx.select({ id: userAccess.id }).from(userAccess).where(membership).get();
+        const [existing] = await tx.select({ id: userAccess.id }).from(userAccess).where(membership).limit(1);
         if (editing && !existing) return denied;
         if (!editing && existing) return { errors: { username: "This user is already a member." } };
 
         const reload = user.id === account.id;
         if (operation.kind === "removeMember") {
-          tx.delete(userAccess).where(membership).run();
+          await tx.delete(userAccess).where(membership);
           return { change: reload ? { kind: "reload" } : { kind: "member", id: user.id, member: null } };
         }
 
@@ -240,13 +243,13 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
           reviewAccess: form.get("reviewAccess") === "on",
           administratorAccess: form.get("administratorAccess") === "on",
         };
-        if (editing) tx.update(userAccess).set(flags).where(membership).run();
-        else tx.insert(userAccess).values({ ...flags, progressionId, userId: user.id }).run();
+        if (editing) await tx.update(userAccess).set(flags).where(membership);
+        else await tx.insert(userAccess).values({ ...flags, progressionId, userId: user.id });
 
         return { change: reload ? { kind: "reload" } : { kind: "member", id: user.id, member: { username: user.username, ...flags } } };
       }
       default:
         return denied;
     }
-  }, { behavior: "immediate" });
+  });
 }

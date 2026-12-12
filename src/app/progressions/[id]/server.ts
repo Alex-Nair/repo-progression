@@ -3,7 +3,7 @@ import "server-only";
 import { and, eq, exists, or } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { getDatabase } from "@/db";
-import { progressions, userAccess } from "@/db/schema";
+import { userAccess } from "@/db/schema";
 import { getSession } from "@/lib/auth";
 import type { Member, Permissions } from "./model";
 import { loadPullRequestStatuses } from "./github";
@@ -22,11 +22,11 @@ export async function loadProgression(id: string) {
     or(eq(userAccess.readAccess, true), eq(userAccess.administratorAccess, true)),
   ));
 
-  const record = db.query.progressions.findFirst({
-    where: and(
-      eq(progressions.id, progressionId),
-      or(eq(progressions.ownerId, account.id), exists(viewerGrant)),
-    ),
+  const record = await db.query.progressions.findFirst({
+    where: { RAW: (table) => and(
+      eq(table.id, progressionId),
+      or(eq(table.ownerId, account.id), exists(viewerGrant)),
+    )! },
     with: {
       owner: { columns: { username: true } },
       categories: { with: { tasks: { with: { pullRequests: true } } } },
@@ -41,7 +41,7 @@ export async function loadProgression(id: string) {
         with: { user: { columns: { username: true } } },
       },
     },
-  }).sync();
+  });
   if (!record) redirect("/");
 
   const { owner, categories, accessGrants, ...progression } = record;
