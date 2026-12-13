@@ -12,10 +12,13 @@ export function parsePullRequestLink(link: string) {
   return {
     url: `https://github.com/${owner}/${repo}/pull/${number}`,
     endpoint: `https://api.github.com/repos/${owner}/${repo}/pulls/${number}`,
+    repository: `${owner}/${repo}`.toLowerCase(),
   };
 }
 
-export async function fetchPullRequest(endpoint: string, verify = false): Promise<PullRequestStatus | "missing" | "unavailable"> {
+type PullRequestDetails = { status: PullRequestStatus; baseRepository: string | null };
+
+export async function fetchPullRequest(endpoint: string, verify = false): Promise<PullRequestDetails | "missing" | "unavailable"> {
   const headers = new Headers({ Accept: "application/vnd.github+json" });
   const token = process.env.GITHUB_TOKEN?.trim();
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -29,10 +32,12 @@ export async function fetchPullRequest(endpoint: string, verify = false): Promis
     if (response.status === 404) return "missing";
     if (!response.ok) return "unavailable";
 
-    const data: { merged?: boolean; state?: string } = await response.json();
-    if (data.merged === true) return "accepted";
-    if (data.state === "closed" && data.merged === false) return "rejected";
-    if (data.state === "open") return "awaiting";
+    const data: { merged?: boolean; state?: string; base?: { repo?: { full_name?: string } } } = await response.json();
+    const fullName = data.base?.repo?.full_name;
+    const baseRepository = typeof fullName === "string" ? fullName.toLowerCase() : null;
+    if (data.merged === true) return { status: "accepted", baseRepository };
+    if (data.state === "closed" && data.merged === false) return { status: "rejected", baseRepository };
+    if (data.state === "open") return { status: "awaiting", baseRepository };
     return "unavailable";
   } catch {
     return "unavailable";
@@ -45,8 +50,8 @@ export async function loadPullRequestStatuses(links: string[]) {
   for (let start = 0; start < unique.length; start += 8) {
     await Promise.all(unique.slice(start, start + 8).map(async (link) => {
       const parsed = parsePullRequestLink(link);
-      const status = parsed ? await fetchPullRequest(parsed.endpoint) : "unavailable";
-      if (status !== "missing" && status !== "unavailable") statuses.set(link, status);
+      const details = parsed ? await fetchPullRequest(parsed.endpoint) : "unavailable";
+      if (typeof details === "object") statuses.set(link, details.status);
     }));
   }
   return statuses;

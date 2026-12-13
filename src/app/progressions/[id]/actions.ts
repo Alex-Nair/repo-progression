@@ -12,6 +12,11 @@ type Database = Pick<ReturnType<typeof getDatabase>, "select">;
 type Result = { errors: BoardErrors } | { change: BoardChange };
 
 const denied: Result = { errors: { form: "This action is unavailable or you no longer have permission." } };
+const wrongRepository: Result = { errors: { pullRequestLink: "This pull request must target the progression's GitHub repository." } };
+
+function repositoryName(link: string) {
+  return link.trim().replace(/^(?:https:\/\/)?github\.com\//i, "").replace(/\/$/, "").toLowerCase();
+}
 
 function text(form: FormData, key: string) {
   const value = form.get(key);
@@ -23,7 +28,10 @@ function validId(value: unknown): value is number {
 }
 
 async function viewer(db: Database, progressionId: number, userId: number) {
-  const [progression] = await db.select({ ownerId: progressions.ownerId }).from(progressions)
+  const [progression] = await db.select({
+    ownerId: progressions.ownerId,
+    githubRepoLink: progressions.githubRepoLink,
+  }).from(progressions)
     .where(eq(progressions.id, progressionId)).limit(1);
   if (!progression) return null;
 
@@ -34,6 +42,7 @@ async function viewer(db: Database, progressionId: number, userId: number) {
   if (!admin && !grant?.readAccess) return null;
   return {
     ownerId: progression.ownerId,
+    githubRepoLink: progression.githubRepoLink,
     admin,
     review: admin || grant?.reviewAccess === true,
     contribute: admin || grant?.contributeAccess === true,
@@ -83,7 +92,7 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
   const name = text(form, "name").trim();
   const description = text(form, "description");
   const icon = text(form, "icon");
-  let verifiedPullRequest: { url: string; status: PullRequestStatus } | undefined;
+  let verifiedPullRequest: { url: string; status: PullRequestStatus; repository: string } | undefined;
 
   if (operation.kind === "addPullRequest" || operation.kind === "editPullRequest") {
     const access = await viewer(db, progressionId, account.id);
@@ -101,15 +110,24 @@ export async function mutateBoard(progressionId: number, operation: BoardOperati
     if (!parsed) errors.pullRequestLink = "Enter a direct GitHub pull request link.";
     if (!name || !parsed) return { errors };
 
-    const status = await fetchPullRequest(parsed.endpoint, true);
-    if (status === "missing") return { errors: { pullRequestLink: "GitHub could not find this pull request or it is inaccessible." } };
-    if (status === "unavailable") return { errors: { pullRequestLink: "GitHub could not verify this pull request. Try again later." } };
-    verifiedPullRequest = { url: parsed.url, status };
+    const repository = repositoryName(access.githubRepoLink);
+    if (parsed.repository !== repository) return wrongRepository;
+
+    const details = await fetchPullRequest(parsed.endpoint, true);
+    if (details === "missing") return { errors: { pullRequestLink: "GitHub could not find this pull request or it is inaccessible." } };
+    if (details === "unavailable" || !details.baseRepository) {
+      return { errors: { pullRequestLink: "GitHub could not verify this pull request. Try again later." } };
+    }
+    if (details.baseRepository !== repository) return wrongRepository;
+    verifiedPullRequest = { url: parsed.url, status: details.status, repository };
   }
 
   return writeTransaction(async (tx): Promise<Result> => {
     const access = await viewer(tx, progressionId, account.id);
     if (!access) return denied;
+    if (verifiedPullRequest && verifiedPullRequest.repository !== repositoryName(access.githubRepoLink)) {
+      return wrongRepository;
+    }
 
     switch (operation.kind) {
       case "saveCategory": {
