@@ -16,7 +16,7 @@ You can use and try the website out for yourself [here](https://repo.alexnair.co
 
 4. Run `npm run dev` to start the website locally, or `npm run build` followed by `npm run start` to build the website and then run the finished, compiled version locally.
 
-# Use of Right
+# Right of Use
 Use of this website falls under the MIT License, which can be found [here](LICENSE.md).
 
 # Contributions
